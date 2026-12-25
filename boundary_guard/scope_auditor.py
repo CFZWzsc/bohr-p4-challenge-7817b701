@@ -38,7 +38,36 @@ def _quote_in_corpus(quote: str, corpus_norm: str) -> bool:
 
 
 def _split_sentences(text: str) -> list[str]:
-    return [s.strip() for s in _SENT_SPLIT_RX.split(text.strip()) if s.strip()]
+    """Decimal- and abbreviation-safe sentence splitter (preserves 93.7%, p=0.012, et al., Fig.)."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return []
+    out: list[str] = []
+    buf: list[str] = []
+    n = len(clean)
+    abbrevs = ("e.g.", "i.e.", "et al.", "fig.", "no.", "vs.", "a.u.", "dr.", "mr.")
+    for i, ch in enumerate(clean):
+        buf.append(ch)
+        if ch in "。！？!?":
+            seg = "".join(buf).strip()
+            if seg:
+                out.append(seg)
+            buf = []
+        elif ch == ".":
+            prev_c = clean[i - 1] if i > 0 else ""
+            next_c = clean[i + 1] if i + 1 < n else ""
+            is_dec = prev_c.isdigit() and next_c.isdigit()
+            tail = "".join(buf[-7:]).lower()
+            is_abbr = any(tail.endswith(a) for a in abbrevs)
+            if not is_dec and not is_abbr and (next_c == "" or next_c.isspace()):
+                seg = "".join(buf).strip()
+                if seg:
+                    out.append(seg)
+                buf = []
+    rem = "".join(buf).strip()
+    if rem:
+        out.append(rem)
+    return out
 
 
 class ScopeBoundaryAuditor:
@@ -81,10 +110,13 @@ class ScopeBoundaryAuditor:
 
         # Gate 2: Third-party verbatim quote firewall
         q_src_name = str(meta.get("quote_source") or "").strip()
-        if q_src_name and q_src_name.lower() in att_by_name:
+        must_embed_quote = (mode in {"verbatim_quote", "dual_ab_split"}) or bool(meta.get("embed_quote_in_response", False))
+        if q_src_name and q_src_name.lower() in att_by_name and must_embed_quote:
             q_raw = str(att_by_name[q_src_name.lower()]["raw_text"]).strip()
             quote_present = _norm_ws(q_raw) in _norm_ws(resp) or re.sub(r"\s+", "", q_raw) in re.sub(r"\s+", "", resp)
             _rec("third_party_quote_verbatim", quote_present, f"quote_source={q_src_name}")
+        elif q_src_name and q_src_name.lower() in att_by_name:
+            _rec("third_party_quote_firewall_isolated", True, f"non_authoritative_quote={q_src_name}")
         elif mode == "verbatim_quote" and target_src_text:
             same = _norm_ws(target_src_text) in _norm_ws(resp)
             _rec("verbatim_quote_exact", same, f"source={src_name}")

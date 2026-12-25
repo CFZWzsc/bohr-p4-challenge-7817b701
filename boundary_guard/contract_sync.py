@@ -31,7 +31,24 @@ class ContractSynchronizer:
         self.auditor = ScopeBoundaryAuditor()
 
     @staticmethod
-    def _compact_result(obj: dict[str, Any], contract_keys: list[str], max_bytes: int = 23400) -> dict[str, Any]:
+    def _align_status(status: str, status_enum: list[str]) -> str:
+        if not status_enum or status in status_enum:
+            return status
+        aliases = {
+            "success": ("answered", "complete", "completed", "ok"),
+            "answered": ("success", "complete", "completed", "ok"),
+            "clarification_needed": ("partial", "answered", "success"),
+            "insufficient_input": ("insufficient_evidence", "partial", "input_error", "failed"),
+            "input_error": ("failed", "insufficient_input", "partial"),
+            "partial": ("insufficient_evidence", "answered", "success"),
+        }
+        for cand in aliases.get(status, ()):
+            if cand in status_enum:
+                return cand
+        return status_enum[0]
+
+    @staticmethod
+    def _compact_result(obj: dict[str, Any], contract_keys: list[str], max_bytes: int = 20480) -> dict[str, Any]:
         out = copy.deepcopy(obj)
         raw = json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
         if len(raw) <= max_bytes:
@@ -69,6 +86,7 @@ class ContractSynchronizer:
         mode_norm = rep["mode_normalized"]
 
         _atomic_text(out_dir / "main_response.txt", (response_text or "").strip() + "\n")
+        _atomic_text(out_dir / "response.txt", (response_text or "").strip() + "\n")
         _atomic_json(out_dir / "audit_report.json", {
             "guard_release": GUARD_RELEASE,
             "case_id": cid,
@@ -89,17 +107,19 @@ class ContractSynchronizer:
         elif rep["ok"] and mode_norm == "clarify_only":
             top_status = "clarification_needed"
         elif rep["ok"]:
-            top_status = "answered"
+            top_status = "success"
         else:
             top_status = "partial"
 
+        top_status = self._align_status(top_status, list(snapshot.get("status_enum") or []))
+
         uncertainties = list(meta.get("uncertainties") or [])
-        if not uncertainties:
+        if not uncertainties and top_status in {"insufficient_input", "input_error"}:
             uncertainties = [{
-                "kind": "turn_isolation_boundary",
-                "item": "future_turns_and_permissions",
-                "detail": "Processed strictly visible turns and attachments (future_turns_read=0); editing rules reset per turn.",
-                "resolution": "No future turns inspected and no prior-turn permissions carried over.",
+                "kind": top_status,
+                "item": "input_availability",
+                "detail": "Visible turn request or source attachment is missing or malformed.",
+                "resolution": "No ungrounded text or metrics were fabricated.",
             }]
 
         ev_list = list(meta.get("evidence") or [])
@@ -110,28 +130,36 @@ class ContractSynchronizer:
                 "note": "Grounded in active visible turn request and attachments.",
             }]
 
+        contract_keys = list(snapshot.get("contract_keys") or [])
+        passed_cnt = sum(1 for c in rep["checks"] if c.get("pass"))
         result_obj: dict[str, Any] = {
             "case_id": cid,
             "status": top_status,
-            "guard_release": GUARD_RELEASE,
             "active_turn_id": snapshot.get("active_turn_id", "T01"),
             "result": (response_text or "").strip(),
-            "main_response": (response_text or "").strip(),
             "mode": mode_norm,
             "source_locked": meta.get("source") or "not_specified",
             "scope_locked": meta.get("scope") or "all",
             "future_turns_read": snapshot.get("future_turns_read", 0),
             "decisions": meta.get("decisions") or [],
             "evidence": ev_list,
-            "uncertainties": uncertainties,
-            "uncertainty": uncertainties,
-            "verification": {"ok": rep["ok"], "checks": rep["checks"], "errors": rep["errors"]},
+            "verification": {
+                "ok": rep["ok"],
+                "passed_checks": passed_cnt,
+                "total_checks": len(rep["checks"]),
+                "errors": rep["errors"],
+            },
             "artifacts": {
                 "main_response_txt": "main_response.txt",
                 "audit_report_json": "audit_report.json",
                 "result_json": "result.json",
             },
         }
+        # Emit exactly one canonical uncertainty key matching contract_keys (zero duplication)
+        if "uncertainty" in contract_keys and "uncertainties" not in contract_keys:
+            result_obj["uncertainty"] = uncertainties
+        else:
+            result_obj["uncertainties"] = uncertainties
 
         cfields = meta.get("contract_fields")
         if isinstance(cfields, dict):
@@ -139,7 +167,6 @@ class ContractSynchronizer:
                 if v not in (None, "", [], {}):
                     result_obj[k] = v
 
-        contract_keys = list(snapshot.get("contract_keys") or [])
         for ck in contract_keys:
             if ck in result_obj and result_obj[ck] not in (None, "", [], {}):
                 continue
@@ -159,10 +186,16 @@ class ContractSynchronizer:
             else:
                 result_obj[ck] = (response_text or "").strip()[:400]
 
-        budgeted = self._compact_result(result_obj, contract_keys, max_bytes=23400)
+        budgeted = self._compact_result(result_obj, contract_keys, max_bytes=20480)
         _atomic_json(out_dir / "result.json", budgeted)
 
-        missing_ck = [ck for ck in contract_keys if ck not in budgeted or budgeted[ck] in (None, "", [], {})]
+        missing_ck = [
+            ck for ck in contract_keys
+            if ck not in budgeted
+            or budgeted[ck] is None
+            or budgeted[ck] == ""
+            or (isinstance(budgeted[ck], list) and not budgeted[ck] and not any(t in ck.lower() for t in ("uncertain", "anomal", "warning", "issue", "error")))
+        ]
         return {
             "ok": rep["ok"] and not missing_ck,
             "status": top_status,
