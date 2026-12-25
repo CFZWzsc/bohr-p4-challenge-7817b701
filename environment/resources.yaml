@@ -1,0 +1,17 @@
+runtime:
+  network: false
+  python_min_version: "3.10"
+  isolation_policy: "visible_turns_only_zero_future_peeking"
+packages:
+  required:
+    - python-stdlib
+entrypoints:
+  primary_cli: bin/guard_cli.py
+  smoke_adapter: scripts/run_skill_safe.py
+  library_modules:
+    - boundary_guard/__init__.py
+    - boundary_guard/turn_snapshot.py
+    - boundary_guard/scope_auditor.py
+    - boundary_guard/contract_sync.py
+demo_sample:
+  path: samples/catalysis_turn_case/case.json
