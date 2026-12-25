@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-GUARD_RELEASE = "boundary-guard/1.0"
+GUARD_RELEASE = "boundary-guard/2.0"
 
 ACTION_MODES = frozenset({
     "verbatim_quote",
@@ -30,16 +30,18 @@ MODE_ALIASES: dict[str, str] = {
     "narrow_edit": "narrow_span_edit",
     "dual_ab": "dual_ab_split",
     "clarify": "clarify_only",
+    "mixed": "mixed_composite",
 }
 
 ALLOWED_STATUSES = frozenset({
+    "success",
+    "clarification_needed",
+    "partial",
+    "insufficient_input",
+    "failed",
     "answered",
     "completed",
     "complete",
-    "partial",
-    "clarification_needed",
-    "insufficient_input",
-    "input_error",
 })
 
 

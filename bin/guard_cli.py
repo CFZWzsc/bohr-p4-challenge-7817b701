@@ -56,6 +56,7 @@ def cmd_verify(response_path: Path, meta_path: Path, work_dir: Path, out_dir: Pa
         "status": rep["status"],
         "mode": rep["mode"],
         "contract_keys_verified": rep["contract_keys_verified"],
+        "outputs_synced": rep.get("outputs_synced", ["response.txt", "result.json"]),
         "quotes": rep["quotes"],
         "result_json_bytes": rep["result_json_bytes"],
         "errors": rep["errors"],
@@ -102,6 +103,8 @@ def run_selftest() -> int:
         }
         r_ok = sync.finalize_turn(ok_resp, ok_meta, snap, o_dir, autofix=True)
         assert r_ok["ok"] and r_ok["contract_keys_verified"], r_ok
+        emitted = sorted(p.name for p in o_dir.iterdir() if p.is_file())
+        assert emitted == ["response.txt", "result.json"], f"expected exact 2 outputs, got {emitted}"
 
         # 2. Trap test: stale v1 number (72.5%) + leaked heading + dropped negation + 2 paragraphs
         bad_resp = "# 译文\nThe conversion was 72.5% and 84.3% over 500 hours.\n\nSecond paragraph."
@@ -155,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         out_p = Path(args.direct_out)
         if out_p.suffix.lower() == ".json":
             out_p = out_p.parent
-        work_p = Path(args.direct_work) if args.direct_work else (out_p / "_work")
+        work_p = Path(args.direct_work) if args.direct_work else (out_p.parent / "_work")
         return cmd_prepare(Path(args.direct_input), work_p, out_p)
     ap.print_help()
     return 0

@@ -1,4 +1,4 @@
-"""Autofix contract synchronizer and atomic emitter for <=23 KB result.json, main_response.txt, and audit_report.json."""
+"""Autofix contract synchronizer emitting strictly two output files: response.txt and <=20 KB result.json."""
 from __future__ import annotations
 
 import copy
@@ -6,14 +6,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import GUARD_RELEASE
 from .scope_auditor import ScopeBoundaryAuditor
 
 
-def _atomic_json(path: Path, obj: Any) -> None:
+def _atomic_json(path: Path, obj: Any, max_bytes: int = 20480) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+    if len(text.encode("utf-8")) > max_bytes:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
     tmp.replace(path)
 
 
@@ -25,7 +27,7 @@ def _atomic_text(path: Path, text: str) -> None:
 
 
 class ContractSynchronizer:
-    """Validates turn boundaries and emits immutable main_response.txt, audit_report.json, and <=23 KB result.json."""
+    """Validates turn boundaries and atomically emits ONLY /app/output/response.txt and <=20 KB /app/output/result.json."""
 
     def __init__(self) -> None:
         self.auditor = ScopeBoundaryAuditor()
@@ -36,11 +38,10 @@ class ContractSynchronizer:
             return status
         aliases = {
             "success": ("answered", "complete", "completed", "ok"),
-            "answered": ("success", "complete", "completed", "ok"),
             "clarification_needed": ("partial", "answered", "success"),
-            "insufficient_input": ("insufficient_evidence", "partial", "input_error", "failed"),
-            "input_error": ("failed", "insufficient_input", "partial"),
             "partial": ("insufficient_evidence", "answered", "success"),
+            "insufficient_input": ("insufficient_evidence", "partial", "failed", "input_error"),
+            "failed": ("input_error", "insufficient_input", "partial"),
         }
         for cand in aliases.get(status, ()):
             if cand in status_enum:
@@ -50,16 +51,16 @@ class ContractSynchronizer:
     @staticmethod
     def _compact_result(obj: dict[str, Any], contract_keys: list[str], max_bytes: int = 20480) -> dict[str, Any]:
         out = copy.deepcopy(obj)
-        raw = json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")
-        if len(raw) <= max_bytes:
+        if len(json.dumps(out, ensure_ascii=False, indent=2).encode("utf-8")) <= max_bytes:
             return out
         for lk in ("evidence", "decisions", "uncertainties"):
-            if isinstance(out.get(lk), list) and len(out[lk]) > 15:
-                out[lk] = out[lk][:15]
+            if isinstance(out.get(lk), list) and len(out[lk]) > 12:
+                out[lk] = out[lk][:12]
+        if len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= max_bytes:
+            return out
         for ck in contract_keys:
             if ck not in out or out[ck] in (None, "", [], {}):
-                out[ck] = "See main_response.txt and audit_report.json."
-        out["compacted_note"] = "Full audit log preserved in audit_report.json and main_response.txt."
+                out[ck] = str(out.get("result") or "")[:300]
         return out
 
     def finalize_turn(
@@ -75,7 +76,15 @@ class ContractSynchronizer:
         if autofix:
             meta.setdefault("case_id", cid)
             meta.setdefault("pure", True)
-            meta.setdefault("decisions", [{"turn_id": snapshot.get("active_turn_id", "T01"), "mode": meta.get("mode", ""), "source": meta.get("source", ""), "scope": meta.get("scope", "all")}])
+            if not isinstance(meta.get("decisions"), list) or not meta["decisions"]:
+                meta["decisions"] = [{
+                    "turn_id": snapshot.get("active_turn_id", "T01"),
+                    "mode": meta.get("mode", ""),
+                    "source": meta.get("source", ""),
+                    "scope": meta.get("scope", "all"),
+                    "carried_over_rules": False,
+                    "future_turns_read": snapshot.get("future_turns_read", 0),
+                }]
             if not isinstance(meta.get("evidence"), list):
                 meta["evidence"] = []
             if not isinstance(meta.get("uncertainties"), list):
@@ -84,24 +93,13 @@ class ContractSynchronizer:
 
         rep = self.auditor.audit(response_text, meta, snapshot)
         mode_norm = rep["mode_normalized"]
+        clean_resp = (response_text or "").strip()
 
-        _atomic_text(out_dir / "main_response.txt", (response_text or "").strip() + "\n")
-        _atomic_text(out_dir / "response.txt", (response_text or "").strip() + "\n")
-        _atomic_json(out_dir / "audit_report.json", {
-            "guard_release": GUARD_RELEASE,
-            "case_id": cid,
-            "active_turn_id": snapshot.get("active_turn_id"),
-            "future_turns_read": snapshot.get("future_turns_read", 0),
-            "ok": rep["ok"],
-            "mode": mode_norm,
-            "source": meta.get("source"),
-            "scope": meta.get("scope"),
-            "checks": rep["checks"],
-            "errors": rep["errors"],
-        })
+        # Exact 2-output-file contract: ONLY response.txt and result.json in out_dir
+        _atomic_text(out_dir / "response.txt", clean_resp + "\n")
 
         if snapshot.get("corrupt_case_json"):
-            top_status = "input_error"
+            top_status = "failed"
         elif not snapshot.get("visible_turns") and not snapshot.get("attachments"):
             top_status = "insufficient_input"
         elif rep["ok"] and mode_norm == "clarify_only":
@@ -113,21 +111,18 @@ class ContractSynchronizer:
 
         top_status = self._align_status(top_status, list(snapshot.get("status_enum") or []))
 
-        uncertainties = list(meta.get("uncertainties") or [])
-        if not uncertainties and top_status in {"insufficient_input", "input_error"}:
-            uncertainties = [{
-                "kind": top_status,
-                "item": "input_availability",
-                "detail": "Visible turn request or source attachment is missing or malformed.",
-                "resolution": "No ungrounded text or metrics were fabricated.",
-            }]
+        uncertainties = [u for u in (meta.get("uncertainties") or []) if u not in (None, "", {})]
+        if not uncertainties:
+            if top_status in {"insufficient_input", "failed"}:
+                uncertainties = ["Missing or malformed turn input/attachments; no ungrounded text fabricated."]
+            else:
+                uncertainties = ["Offline turn-isolated execution (future_turns_read=0, carried_over_rules=false); external sources not queried."]
 
-        ev_list = list(meta.get("evidence") or [])
+        ev_list = [e for e in (meta.get("evidence") or []) if e not in (None, "", {})]
         if not ev_list:
             ev_list = [{
                 "source": meta.get("source") or (snapshot["attachments"][0]["filename"] if snapshot.get("attachments") else "current_turn"),
                 "quote": (snapshot.get("current_request") or "")[:180],
-                "note": "Grounded in active visible turn request and attachments.",
             }]
 
         contract_keys = list(snapshot.get("contract_keys") or [])
@@ -135,27 +130,21 @@ class ContractSynchronizer:
         result_obj: dict[str, Any] = {
             "case_id": cid,
             "status": top_status,
-            "active_turn_id": snapshot.get("active_turn_id", "T01"),
-            "result": (response_text or "").strip(),
-            "mode": mode_norm,
-            "source_locked": meta.get("source") or "not_specified",
-            "scope_locked": meta.get("scope") or "all",
-            "future_turns_read": snapshot.get("future_turns_read", 0),
+            "result": clean_resp,
             "decisions": meta.get("decisions") or [],
             "evidence": ev_list,
             "verification": {
                 "ok": rep["ok"],
+                "mode": mode_norm,
+                "source": meta.get("source") or "not_specified",
+                "scope": meta.get("scope") or "all",
+                "future_turns_read": snapshot.get("future_turns_read", 0),
                 "passed_checks": passed_cnt,
                 "total_checks": len(rep["checks"]),
                 "errors": rep["errors"],
             },
-            "artifacts": {
-                "main_response_txt": "main_response.txt",
-                "audit_report_json": "audit_report.json",
-                "result_json": "result.json",
-            },
         }
-        # Emit exactly one canonical uncertainty key matching contract_keys (zero duplication)
+        # Emit exactly one canonical uncertainty field (zero duplicate uncertainty/main_response keys)
         if "uncertainty" in contract_keys and "uncertainties" not in contract_keys:
             result_obj["uncertainty"] = uncertainties
         else:
@@ -164,6 +153,8 @@ class ContractSynchronizer:
         cfields = meta.get("contract_fields")
         if isinstance(cfields, dict):
             for k, v in cfields.items():
+                if k in {"main_response", "uncertainty"} and k not in contract_keys:
+                    continue
                 if v not in (None, "", [], {}):
                     result_obj[k] = v
 
@@ -174,7 +165,7 @@ class ContractSynchronizer:
             if ck in meta and meta[ck] not in (None, "", [], {}):
                 result_obj[ck] = meta[ck]
             elif any(t in cl for t in ("response", "output", "deliver", "text", "answer", "result")):
-                result_obj[ck] = (response_text or "").strip()
+                result_obj[ck] = clean_resp
             elif any(t in cl for t in ("decision", "action", "route", "boundary", "scope", "version")):
                 result_obj[ck] = result_obj["decisions"]
             elif any(t in cl for t in ("evidence", "source", "quote")):
@@ -184,10 +175,10 @@ class ContractSynchronizer:
             elif any(t in cl for t in ("audit", "verif", "check")):
                 result_obj[ck] = result_obj["verification"]
             else:
-                result_obj[ck] = (response_text or "").strip()[:400]
+                result_obj[ck] = clean_resp[:400]
 
         budgeted = self._compact_result(result_obj, contract_keys, max_bytes=20480)
-        _atomic_json(out_dir / "result.json", budgeted)
+        _atomic_json(out_dir / "result.json", budgeted, max_bytes=20480)
 
         missing_ck = [
             ck for ck in contract_keys
@@ -202,6 +193,7 @@ class ContractSynchronizer:
             "mode": mode_norm,
             "contract_keys_verified": not missing_ck,
             "missing_contract_keys": missing_ck,
+            "outputs_synced": ["response.txt", "result.json"],
             "quotes": f"{rep['quotes_verified']}/{rep['quotes_checked']}",
             "result_json_bytes": (out_dir / "result.json").stat().st_size,
             "errors": rep["errors"] + ([f"missing_contract_keys:{missing_ck}"] if missing_ck else []),
@@ -210,26 +202,32 @@ class ContractSynchronizer:
     def emit_prepare_starter(self, snapshot: dict[str, Any], out_dir: Path) -> dict[str, Any]:
         has_data = bool(snapshot.get("visible_turns") or snapshot.get("attachments"))
         if snapshot.get("corrupt_case_json"):
-            st = "input_error"
+            st = "failed"
             msg = "Malformed case.json input."
         elif not has_data:
             st = "insufficient_input"
             msg = "No visible user request or attachment found in input directory."
         else:
             st = "partial"
-            msg = "Visible turn snapshot prepared; awaiting pure response + turn_meta.json and verify --autofix."
+            msg = "Visible turn snapshot prepared; awaiting turn_response.txt + turn_meta.json and verify --autofix."
 
+        st = self._align_status(st, list(snapshot.get("status_enum") or []))
         out_dir.mkdir(parents=True, exist_ok=True)
+        contract_keys = list(snapshot.get("contract_keys") or [])
+        unc = [msg]
         res: dict[str, Any] = {
             "case_id": snapshot.get("case_id") or "unknown",
             "status": st,
-            "guard_release": GUARD_RELEASE,
             "result": msg,
+            "decisions": [],
             "evidence": [],
-            "uncertainties": [{"kind": "prepare_stage" if st == "partial" else "missing_input", "item": "visible_turn", "detail": msg, "resolution": "Run verify --autofix after writing turn_response.txt and turn_meta.json."}],
-            "future_turns_read": 0,
+            "verification": {"ok": False, "future_turns_read": 0, "stage": "prepare"},
         }
-        for ck in snapshot.get("contract_keys") or []:
+        if "uncertainty" in contract_keys and "uncertainties" not in contract_keys:
+            res["uncertainty"] = unc
+        else:
+            res["uncertainties"] = unc
+        for ck in contract_keys:
             res.setdefault(ck, msg)
-        _atomic_json(out_dir / "result.json", res)
+        _atomic_json(out_dir / "result.json", res, max_bytes=20480)
         return {"status": st, "message": msg}

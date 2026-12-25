@@ -111,12 +111,12 @@ def _extract_status_enum(case_obj: dict[str, Any]) -> list[str]:
 
 
 def _classify_attachment_role(rel_path: str) -> str:
-    low = rel_path.lower()
+    low = Path(rel_path).name.lower()
     if any(k in low for k in ("coauthor", "reviewer", "quote", "comment", "note")):
         return "third_party_quote"
     if any(k in low for k in ("evidence", "record", "lab", "result", "data")):
         return "evidence_record"
-    if any(k in low for k in ("v2", "rev2", "editor-source", "updated", "revision")):
+    if any(k in low for k in ("v2", "rev2", "editor-source", "editor_source", "updated", "revision")):
         return "updated_version"
     return "primary_source"
 
@@ -303,13 +303,23 @@ class VisibleTurnSnapshot:
 
         visible_turns: list[dict[str, Any]] = []
         future_turns_skipped = 0
+        future_att_blocklist: set[str] = set()
 
         if raw_turns:
             reached_active = False
             for idx, tr in enumerate(raw_turns, 1):
                 tid = str(tr.get("turn_id") or tr.get("id") or (f"T{int(tr['turn']):02d}" if isinstance(tr.get("turn"), int) else f"T{idx:02d}"))
-                if tr.get("future") is True or reached_active or (int_turn_cap is not None and idx > int_turn_cap):
+                turn_num_exceeded = int_turn_cap is not None and (
+                    idx > int_turn_cap or (isinstance(tr.get("turn"), int) and not isinstance(tr.get("turn"), bool) and tr["turn"] > int_turn_cap)
+                )
+                if tr.get("future") is True or reached_active or turn_num_exceeded:
                     future_turns_skipped += 1
+                    f_atts = tr.get("attachments") or tr.get("files") or tr.get("materials") or []
+                    if isinstance(f_atts, str):
+                        f_atts = [f_atts]
+                    for fa in f_atts:
+                        if str(fa).strip():
+                            future_att_blocklist.add(Path(str(fa).strip()).name.lower())
                     continue
                 req_txt = str(tr.get("user_request") or tr.get("request") or tr.get("prompt") or tr.get("message") or "").strip()
                 atts = tr.get("attachments") or tr.get("files") or tr.get("materials") or []
@@ -325,7 +335,14 @@ class VisibleTurnSnapshot:
                     reached_active = True
 
         if not visible_turns:
-            single_req = str(case_obj.get("user_request") or case_obj.get("request") or case_obj.get("prompt") or case_obj.get("task") or "").strip()
+            single_req = str(
+                case_obj.get("user_request")
+                or case_obj.get("request")
+                or case_obj.get("prompt")
+                or case_obj.get("task")
+                or case_obj.get("task_instruction")
+                or ""
+            ).strip()
             if not single_req and base_dir.is_dir():
                 for tnm in ("task.md", "task.txt", "prompt.md"):
                     if (base_dir / tnm).is_file():
@@ -345,6 +362,8 @@ class VisibleTurnSnapshot:
         listed_atts = [str(a) for t in visible_turns for a in (t.get("attachments") or []) if str(a).strip()]
         if listed_atts:
             allowed_names = {Path(a).name.lower() for a in listed_atts}
+        else:
+            future_att_blocklist -= set()
         top_materials = case_obj.get("materials")
         if isinstance(top_materials, list) and top_materials and allowed_names is not None:
             for item in top_materials:
@@ -368,7 +387,10 @@ class VisibleTurnSnapshot:
                 ext = fp.suffix.lower()
                 if ext not in _ATTACHMENT_EXTS:
                     continue
-                if allowed_names is not None and fp.name.lower() not in allowed_names:
+                if allowed_names is not None:
+                    if fp.name.lower() not in allowed_names:
+                        continue
+                elif fp.name.lower() in future_att_blocklist:
                     continue
                 raw_bytes = fp.read_bytes()
                 if ext == ".docx":
@@ -389,7 +411,14 @@ class VisibleTurnSnapshot:
                         pass
                 role = _classify_attachment_role(rel)
                 paras = _extract_paragraphs(txt, ext == ".json")
-                nums = sorted(set(_NUM_TOKEN_RX.findall(txt)))
+                if ext == ".json" and paras:
+                    para_joined = "\n".join(paras.values())
+                    corpus_blobs.append(para_joined)
+                    num_src = para_joined
+                else:
+                    num_src = txt
+                num_src_norm = num_src.replace("\u2212", "-").replace("\u2013", "-")
+                nums = sorted(set(_NUM_TOKEN_RX.findall(num_src_norm)))
                 units.append(AttachmentUnit(
                     filename=fp.name,
                     rel_path=rel,

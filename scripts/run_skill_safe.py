@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safe 3-state smoke adapter for Boundary Guard (challenge-7817b701 variants/ppg_champ)."""
+"""Safe 3-state smoke adapter for Boundary Guard (variants/ppg_champ)."""
 from __future__ import annotations
 
 import sys
@@ -35,7 +35,7 @@ def invoke_boundary_guard(argv: list[str] | None = None) -> int:
             idx += 1
     if out_dir.suffix.lower() == ".json":
         out_dir = out_dir.parent
-    return cmd_prepare(in_dir, work_dir or (out_dir / "_work"), out_dir)
+    return cmd_prepare(in_dir, work_dir or (out_dir.parent / "_work"), out_dir)
 
 
 if __name__ == "__main__":
