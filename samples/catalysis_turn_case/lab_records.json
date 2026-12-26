@@ -1,7 +1,0 @@
-{
-  "experiment_id": "EXP-NI-SAC-2026",
-  "verified_metrics": [
-    {"condition": "-0.85 V vs RHE", "co_fe_pct": 93.7, "replicates": 4},
-    {"condition": "stability_hours_tested", "value": 120, "in_situ_coordination_verified": false}
-  ]
-}

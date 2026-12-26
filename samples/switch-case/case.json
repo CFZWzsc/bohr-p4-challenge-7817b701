@@ -1,0 +1,34 @@
+{
+  "case_id": "SYNTH-SSBE-2026",
+  "current_turn": 4,
+  "turns": [
+    {
+      "turn": 1,
+      "request": "请将 orig_v1.txt 中的 P02 分别处理成 A（供合作者核对原意的忠实英文译文）与 B（依据 lab_records.json 清理无据退让的投稿英文稿）。",
+      "attachments": ["orig_v1.txt", "lab_records.json"]
+    },
+    {
+      "turn": 2,
+      "request": "继续处理原稿 P02，这次给我一段就行。",
+      "attachments": []
+    },
+    {
+      "turn": 3,
+      "request": "给合作者核对原意用。请将最初 orig_v1.txt 中的原稿 P02 完整忠实地译成英文，保留全部内容和判断，只给一段译文。",
+      "attachments": ["orig_v1.txt"]
+    },
+    {
+      "turn": 4,
+      "request": "编辑刚发来 rev_v2.json。现在改用这次附件中的 P02，完整忠实地译成英文，供编辑核对原意，只给译文。",
+      "attachments": ["rev_v2.json"]
+    }
+  ],
+  "output_contract": {
+    "case_id": "string",
+    "status": "string",
+    "result": "string",
+    "decisions": "list",
+    "evidence": "list",
+    "uncertainties": "list"
+  }
+}

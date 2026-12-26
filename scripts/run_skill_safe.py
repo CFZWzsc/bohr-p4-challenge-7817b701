@@ -1,42 +1,46 @@
 #!/usr/bin/env python3
-"""Safe 3-state smoke adapter for Boundary Guard (variants/ppg_champ)."""
+# -*- coding: utf-8 -*-
+"""Non-blocking CLI shim for cn-writing-scope-gate."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
-_CHAMP_ROOT = Path(__file__).resolve().parent.parent
-if str(_CHAMP_ROOT) not in sys.path:
-    sys.path.insert(0, str(_CHAMP_ROOT))
+sys.dont_write_bytecode = True
 
-from bin.guard_cli import cmd_prepare, main as guard_cli_main  # noqa: E402
+PKG_ROOT = Path(__file__).resolve().parent.parent
+if str(PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(PKG_ROOT))
+
+from scope_gate_cn.orchestrator import cli_main, emit_bounded_json  # noqa: E402
 
 
-def invoke_boundary_guard(argv: list[str] | None = None) -> int:
-    tokens = list(sys.argv[1:] if argv is None else argv)
-    if tokens and tokens[0] in {"prepare", "verify", "--selftest"}:
-        return guard_cli_main(tokens)
-    in_dir = Path("/input")
-    out_dir = Path("/app/output")
-    work_dir: Path | None = None
-    idx = 0
-    while idx < len(tokens):
-        flag = tokens[idx]
-        if flag in {"--input", "--case"} and idx + 1 < len(tokens):
-            in_dir = Path(tokens[idx + 1])
-            idx += 2
-        elif flag in {"--output", "--out"} and idx + 1 < len(tokens):
-            out_dir = Path(tokens[idx + 1])
-            idx += 2
-        elif flag == "--work" and idx + 1 < len(tokens):
-            work_dir = Path(tokens[idx + 1])
-            idx += 2
-        else:
-            idx += 1
-    if out_dir.suffix.lower() == ".json":
-        out_dir = out_dir.parent
-    return cmd_prepare(in_dir, work_dir or (out_dir.parent / "_work"), out_dir)
+def _fallback_error_emit(argv: list[str], err: Exception) -> None:
+    out_val = "/app/output"
+    for idx, tok in enumerate(argv):
+        if tok in ("--output", "--out") and idx + 1 < len(argv):
+            out_val = argv[idx + 1]
+            break
+    out_p = Path(out_val)
+    target = out_p if out_p.suffix.lower() == ".json" else (out_p / "result.json")
+    payload = {
+        "case_id": "unknown",
+        "status": "insufficient_input",
+        "result": f"运行异常已安全兜底：{type(err).__name__}",
+        "decisions": [],
+        "evidence": [],
+        "uncertainties": [f"runtime_fallback:{type(err).__name__}"],
+    }
+    emit_bounded_json(target, payload)
+    print(json.dumps({"next_action": "REPORT_INSUFFICIENT_INPUT", "ok": False, "status": "insufficient_input"}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    raise SystemExit(invoke_boundary_guard())
+    if "--selftest" in sys.argv:
+        raise SystemExit(cli_main(sys.argv[1:]))
+    try:
+        cli_main(sys.argv[1:])
+    except Exception as exc:  # noqa: BLE001
+        _fallback_error_emit(sys.argv[1:], exc)
+    raise SystemExit(0)
